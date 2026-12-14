@@ -12,7 +12,9 @@
 
   let working = false;
   let lastRoute = "";
-  let pendingDraft = null;
+  let selectedSources = new Map();
+  let renderedConfigKey = "";
+  let openingTemplate = false;
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -76,7 +78,7 @@
     return new Promise((resolve) => {
       chrome.storage.local.get([JOB_KEY], (result) => {
         const job = result ? result[JOB_KEY] || null : null;
-        if (job && !Array.isArray(job.sources)) {
+        if (job && (job.version !== 2 || !Array.isArray(job.sources))) {
           chrome.storage.local.remove([JOB_KEY], () => resolve(null));
           return;
         }
@@ -161,24 +163,25 @@
     box.style.display = "none";
     box.innerHTML =
       "<h2>巨量云图人群包批量换包</h2>" +
-      "<div class='qc-yuntu-desc'>先在人群列表勾选要复制的源人群（当前页），再填旧人群包和新人群包；扩展会逐个复制、删除旧包、换进新包并创建新人群。</div>" +
-      "<div class='qc-yuntu-form'>" +
-      "<div class='qc-yuntu-selected-hint'>当前页已勾选 0 条源人群。</div>" +
-      "<label>要删除的旧人群包（名称或ID）</label>" +
-      "<input class='qc-yuntu-old' type='text' placeholder='例如：排除包/12.13-仅配合自身中产使用'>" +
-      "<label>换进去的新人群包（名称或ID）</label>" +
-      "<input class='qc-yuntu-new' type='text' placeholder='例如：基础+资深中产'>" +
-      "<div class='qc-yuntu-note'>所有勾选的源人群都删同一个旧包、换同一个新包。新人群名称用换进去的人群包名称；多条重名会加 -2、-3。</div>" +
+      "<div class='qc-yuntu-desc'>先在人群列表勾选要复制的源人群（可跨页累计），再读取一个模板的运算池，按每个运算池选择要删掉的旧人群包并填换进去的新人群包。</div>" +
+      "<div class='qc-yuntu-list-form'>" +
+      "<div class='qc-yuntu-selected-hint'>当前已勾选 0 条源人群。</div>" +
+      "<div class='qc-yuntu-note'>勾选会跨页累计；开始批量后会清空记录。用第一个勾选的源人群读取运算池，所有源人群需保持运算池一致。</div>" +
       "<div class='qc-yuntu-actions'>" +
-      "<button type='button' class='qc-yuntu-primary qc-yuntu-check'>检查清单</button>" +
+      "<button type='button' class='qc-yuntu-primary qc-yuntu-read-template'>读取模板池</button>" +
       "<button type='button' class='qc-yuntu-secondary qc-yuntu-close'>关闭</button>" +
       "</div>" +
-      "<div class='qc-yuntu-error'></div>" +
-      "<div class='qc-yuntu-summary qc-yuntu-hidden'></div>" +
-      "<div class='qc-yuntu-actions qc-yuntu-confirm-row qc-yuntu-hidden'>" +
-      "<button type='button' class='qc-yuntu-primary qc-yuntu-start'>确认并开始</button>" +
-      "<button type='button' class='qc-yuntu-secondary qc-yuntu-cancel'>先不开始</button>" +
+      "<div class='qc-yuntu-error qc-yuntu-list-error'></div>" +
       "</div>" +
+      "<div class='qc-yuntu-config-form qc-yuntu-hidden'>" +
+      "<div class='qc-yuntu-config-hint'></div>" +
+      "<div class='qc-yuntu-pool-configs'></div>" +
+      "<div class='qc-yuntu-note'>每个运算池不选旧包则不改。新人群名称用最先修改的运算池里换进去的人群包名称；多条重名加 -2、-3。</div>" +
+      "<div class='qc-yuntu-actions'>" +
+      "<button type='button' class='qc-yuntu-primary qc-yuntu-config-start'>确认并开始</button>" +
+      "<button type='button' class='qc-yuntu-secondary qc-yuntu-config-cancel'>取消配置</button>" +
+      "</div>" +
+      "<div class='qc-yuntu-error qc-yuntu-config-error'></div>" +
       "</div>" +
       "<div class='qc-yuntu-status qc-yuntu-hidden'></div>" +
       "<div class='qc-yuntu-actions qc-yuntu-status-row qc-yuntu-hidden'>" +
@@ -187,14 +190,16 @@
       "<button type='button' class='qc-yuntu-secondary qc-yuntu-close-status'>关闭</button>" +
       "</div>";
     document.documentElement.appendChild(box);
-    box.querySelector(".qc-yuntu-check").addEventListener("click", () => {
-      onCheck().catch(reportUiError);
+    box.querySelector(".qc-yuntu-read-template").addEventListener("click", () => {
+      onReadTemplate().catch(reportUiError);
     });
     box.querySelector(".qc-yuntu-close").addEventListener("click", closePanel);
-    box.querySelector(".qc-yuntu-start").addEventListener("click", () => {
-      onStart().catch(reportUiError);
+    box.querySelector(".qc-yuntu-config-start").addEventListener("click", () => {
+      onConfigStart().catch(reportUiError);
     });
-    box.querySelector(".qc-yuntu-cancel").addEventListener("click", clearDraft);
+    box.querySelector(".qc-yuntu-config-cancel").addEventListener("click", () => {
+      onConfigCancel().catch(reportUiError);
+    });
     box.querySelector(".qc-yuntu-continue").addEventListener("click", () => {
       onContinue().catch(reportUiError);
     });
@@ -202,8 +207,17 @@
       onRestart().catch(reportUiError);
     });
     box.querySelector(".qc-yuntu-close-status").addEventListener("click", closePanel);
-    box.querySelector(".qc-yuntu-old").addEventListener("input", clearDraft);
-    box.querySelector(".qc-yuntu-new").addEventListener("input", clearDraft);
+    const poolConfigs = box.querySelector(".qc-yuntu-pool-configs");
+    poolConfigs.addEventListener("change", (event) => {
+      const input = event.target;
+      if (input && input.type === "radio") {
+        const section = input.closest(".qc-yuntu-pool-config");
+        const newInput = section && section.querySelector(".qc-yuntu-pool-new");
+        if (newInput) newInput.disabled = !input.value;
+      }
+      clearPanelErrors();
+    });
+    poolConfigs.addEventListener("input", clearPanelErrors);
     return box;
   }
 
@@ -211,17 +225,17 @@
     const box = panel();
     if (!box) return;
     const message = error && error.message ? error.message : String(error || "未知错误");
-    const errorNode = box.querySelector(".qc-yuntu-error");
-    if (errorNode) errorNode.textContent = message;
+    box.querySelectorAll(".qc-yuntu-error").forEach((node) => {
+      node.textContent = message;
+    });
   }
 
-  function clearDraft() {
-    pendingDraft = null;
+  function clearPanelErrors() {
     const box = panel();
     if (!box) return;
-    box.querySelector(".qc-yuntu-summary").classList.add("qc-yuntu-hidden");
-    box.querySelector(".qc-yuntu-confirm-row").classList.add("qc-yuntu-hidden");
-    box.querySelector(".qc-yuntu-error").textContent = "";
+    box.querySelectorAll(".qc-yuntu-error").forEach((node) => {
+      node.textContent = "";
+    });
   }
 
   function setHidden(node, hidden) {
@@ -230,18 +244,98 @@
     else node.classList.remove("qc-yuntu-hidden");
   }
 
-  function showForm() {
+  function showListForm() {
     const box = panel();
     if (!box) return;
-    setHidden(box.querySelector(".qc-yuntu-form"), false);
+    setHidden(box.querySelector(".qc-yuntu-list-form"), false);
+    setHidden(box.querySelector(".qc-yuntu-config-form"), true);
     setHidden(box.querySelector(".qc-yuntu-status"), true);
     setHidden(box.querySelector(".qc-yuntu-status-row"), true);
+  }
+
+  function showConfigForm(job) {
+    const box = panel();
+    if (!box) return;
+    setHidden(box.querySelector(".qc-yuntu-list-form"), true);
+    setHidden(box.querySelector(".qc-yuntu-config-form"), false);
+    setHidden(box.querySelector(".qc-yuntu-status"), true);
+    setHidden(box.querySelector(".qc-yuntu-status-row"), true);
+    const hint = box.querySelector(".qc-yuntu-config-hint");
+    if (hint) {
+      const sources = job.sources || [];
+      const first = sources[0];
+      hint.textContent =
+        "将处理 " + sources.length + " 条源人群；模板运算池来自第一个勾选的源人群（" +
+        (first ? first.name || first.id : "") + "）。";
+    }
+    renderPoolConfigs(job);
+  }
+
+  function renderPoolConfigs(job) {
+    const box = panel();
+    if (!box) return;
+    const container = box.querySelector(".qc-yuntu-pool-configs");
+    if (!container) return;
+    const items = readPoolItems();
+    const signature =
+      job.id + "|" + items.map((item) => item.pool + ":" + item.id + ":" + item.name).join("|");
+    if (signature === renderedConfigKey) return;
+    renderedConfigKey = signature;
+    container.innerHTML = "";
+    if (!items.length) {
+      container.textContent = "没有读到运算池里的已有人群。请确认当前是「复制」打开的「新建人群」页。";
+      return;
+    }
+    const pools = Array.from(new Set(items.map((item) => item.pool))).sort((a, b) => a - b);
+    pools.forEach((pool) => {
+      const section = document.createElement("div");
+      section.className = "qc-yuntu-pool-config";
+      section.setAttribute("data-pool", String(pool));
+      const title = document.createElement("div");
+      title.className = "qc-yuntu-pool-title";
+      title.textContent = "运算池" + pool;
+      section.appendChild(title);
+      const options = [{ value: "", label: "不修改此运算池" }].concat(
+        items
+          .filter((item) => item.pool === pool)
+          .map((item) => ({
+            value: pool + "|" + item.id,
+            label: (item.name || "未命名") + "（ID:" + item.id + "）",
+          }))
+      );
+      options.forEach((option, index) => {
+        const label = document.createElement("label");
+        label.className = "qc-yuntu-pool-option";
+        const input = document.createElement("input");
+        input.type = "radio";
+        input.name = "qc-yuntu-old-" + pool;
+        input.value = option.value;
+        if (index === 0) input.checked = true;
+        const text = document.createElement("span");
+        text.textContent = option.label;
+        label.appendChild(input);
+        label.appendChild(text);
+        section.appendChild(label);
+      });
+      const newLabel = document.createElement("label");
+      newLabel.textContent = "换进去的新人群包（名称或ID）";
+      const newInput = document.createElement("input");
+      newInput.type = "text";
+      newInput.className = "qc-yuntu-pool-new";
+      newInput.setAttribute("data-pool", String(pool));
+      newInput.placeholder = "换进去的人群包名称或ID";
+      newInput.disabled = true;
+      section.appendChild(newLabel);
+      section.appendChild(newInput);
+      container.appendChild(section);
+    });
   }
 
   function showStatus(job) {
     const box = panel();
     if (!box) return;
-    setHidden(box.querySelector(".qc-yuntu-form"), true);
+    setHidden(box.querySelector(".qc-yuntu-list-form"), true);
+    setHidden(box.querySelector(".qc-yuntu-config-form"), true);
     setHidden(box.querySelector(".qc-yuntu-status"), false);
     setHidden(box.querySelector(".qc-yuntu-status-row"), false);
     const status = box.querySelector(".qc-yuntu-status");
@@ -279,11 +373,12 @@
       return;
     }
     if (job) {
-      showStatus(job);
+      if (job.status === "configuring" && isCreatePage()) showConfigForm(job);
+      else showStatus(job);
       return;
     }
     if (isListPage()) {
-      showForm();
+      showListForm();
       updateSelectedHint();
       return;
     }
@@ -295,6 +390,7 @@
     const box = ensurePanel();
     box.style.display = "";
     const job = await getJob();
+    if (!job && isListPage()) captureCurrentPageSelection(false);
     syncPanel(job);
   }
 
@@ -336,48 +432,40 @@
     return out;
   }
 
-  function findPoolItem(id, name) {
-    const items = readPoolItems();
-    const wantId = normalizeText(id);
-    const wantName = normalizeText(name);
-    if (wantId) {
-      const byId = items.find((item) => item.id === wantId);
-      if (byId) return byId;
+  function listRowSource(row) {
+    const cells = Array.from(row.querySelectorAll("td"));
+    const checkboxIndex = cells.findIndex((cell) => cell.querySelector('input[type="checkbox"]'));
+    const nameNode = row.querySelector(".nameEditor-k29St3 .text-TuDGbi");
+    let name = normalizeText(nameNode && nameNode.textContent);
+    if (!name && checkboxIndex >= 0 && cells[checkboxIndex + 1]) {
+      name = normalizeText(cells[checkboxIndex + 1].innerText);
     }
-    if (wantName) return items.find((item) => item.name === wantName) || null;
-    return null;
+    let id = "";
+    if (checkboxIndex >= 0 && cells[checkboxIndex + 2]) id = normalizeText(cells[checkboxIndex + 2].innerText);
+    if (!id) {
+      const copyOperation = Array.from(row.querySelectorAll(".operationItem-TmPbxI")).find(
+        (node) => /复制/.test(textOf(node)) || /复制/.test(node.getAttribute("data-log-label") || "")
+      );
+      if (copyOperation) id = normalizeText(copyOperation.getAttribute("data-log-value"));
+    }
+    if (!id) return null;
+    return { name: name || "ID:" + id, id: id };
+  }
+
+  function captureCurrentPageSelection(removeUnchecked) {
+    const rows = Array.from(document.querySelectorAll("tbody tr.yuntu_analysis-Table-Row")).filter(visible);
+    rows.forEach((row) => {
+      const checkbox = row.querySelector('input[type="checkbox"]');
+      if (!checkbox) return;
+      const source = listRowSource(row);
+      if (!source) return;
+      if (checkbox.checked) selectedSources.set(source.id, source);
+      else if (removeUnchecked) selectedSources.delete(source.id);
+    });
   }
 
   function readSelectedSources() {
-    const rows = Array.from(document.querySelectorAll("tbody tr.yuntu_analysis-Table-Row")).filter(visible);
-    const out = [];
-    rows.forEach((row) => {
-      const checkbox = row.querySelector('input[type="checkbox"]');
-      if (!checkbox || !checkbox.checked) return;
-      const cells = Array.from(row.querySelectorAll("td"));
-      const checkboxIndex = cells.findIndex((cell) => cell.querySelector('input[type="checkbox"]'));
-      const nameNode = row.querySelector(".nameEditor-k29St3 .text-TuDGbi");
-      let name = normalizeText(nameNode && nameNode.textContent);
-      if (!name && checkboxIndex >= 0 && cells[checkboxIndex + 1]) {
-        name = normalizeText(cells[checkboxIndex + 1].innerText);
-      }
-      let id = "";
-      if (checkboxIndex >= 0 && cells[checkboxIndex + 2]) id = normalizeText(cells[checkboxIndex + 2].innerText);
-      if (!id) {
-        const copyOperation = Array.from(row.querySelectorAll(".operationItem-TmPbxI")).find(
-          (node) => /复制/.test(textOf(node)) || /复制/.test(node.getAttribute("data-log-label") || "")
-        );
-        if (copyOperation) id = normalizeText(copyOperation.getAttribute("data-log-value"));
-      }
-      if (!id) return;
-      out.push({ name: name || "ID:" + id, id: id });
-    });
-    const seen = new Set();
-    return out.filter((item) => {
-      if (seen.has(item.id)) return false;
-      seen.add(item.id);
-      return true;
-    });
+    return Array.from(selectedSources.values());
   }
 
   function updateSelectedHint() {
@@ -387,63 +475,27 @@
     if (!hint) return;
     const sources = readSelectedSources();
     if (!sources.length) {
-      hint.textContent = "当前页已勾选 0 条源人群。";
+      hint.textContent = "当前已勾选 0 条源人群。";
       return;
     }
     hint.textContent =
-      "当前页已勾选 " + sources.length + " 条源人群：" +
+      "当前已勾选 " + sources.length + " 条源人群：" +
       sources.slice(0, 5).map((source) => source.name || source.id).join("、") +
       (sources.length > 5 ? "…" : "");
   }
 
-  async function onCheck() {
+  async function onReadTemplate() {
     const box = panel();
-    const errorNode = box.querySelector(".qc-yuntu-error");
+    const errorNode = box.querySelector(".qc-yuntu-list-error");
     errorNode.textContent = "";
-    setHidden(box.querySelector(".qc-yuntu-summary"), true);
-    setHidden(box.querySelector(".qc-yuntu-confirm-row"), true);
-    pendingDraft = null;
     if (!isListPage()) {
       errorNode.textContent = "请先在人群列表页勾选源人群。";
       return;
     }
+    captureCurrentPageSelection(true);
     const sources = readSelectedSources();
     if (!sources.length) {
-      errorNode.textContent = "请先在人群列表当前页勾选要复制的源人群。";
-      return;
-    }
-    const oldRaw = normalizeText(box.querySelector(".qc-yuntu-old").value);
-    const newRaw = normalizeText(box.querySelector(".qc-yuntu-new").value);
-    if (!oldRaw) {
-      errorNode.textContent = "请填写要删除的旧人群包名称或ID。";
-      return;
-    }
-    if (!newRaw) {
-      errorNode.textContent = "请填写换进去的新人群包名称或ID。";
-      return;
-    }
-    pendingDraft = { sources: sources, oldRaw: oldRaw, newRaw: newRaw };
-    const lines = sources.slice(0, 20).map(
-      (source, index) => index + 1 + ". " + (source.name || "") + "（ID:" + source.id + "）"
-    );
-    const summary = box.querySelector(".qc-yuntu-summary");
-    summary.textContent =
-      "将复制 " + sources.length + " 条源人群：\n" +
-      lines.join("\n") +
-      (sources.length > 20 ? "\n…还有 " + (sources.length - 20) + " 条" : "") +
-      "\n\n每条都会删除旧人群包：" + oldRaw +
-      "\n再换进去新人群包：" + newRaw +
-      "\n新人群名称将用换进去的人群包名称。";
-    setHidden(summary, false);
-    setHidden(box.querySelector(".qc-yuntu-confirm-row"), false);
-  }
-
-  async function onStart() {
-    const box = panel();
-    const errorNode = box.querySelector(".qc-yuntu-error");
-    errorNode.textContent = "";
-    if (!pendingDraft) {
-      errorNode.textContent = "请先点「检查清单」。";
+      errorNode.textContent = "请先在人群列表勾选要复制的源人群（可跨页勾选）。";
       return;
     }
     const existing = await getJob();
@@ -451,26 +503,82 @@
       errorNode.textContent = "已有任务，请先继续或重新开启。";
       return;
     }
-    const currentSources = readSelectedSources();
-    const oldRaw = normalizeText(box.querySelector(".qc-yuntu-old").value);
-    const newRaw = normalizeText(box.querySelector(".qc-yuntu-new").value);
-    const sameSources =
-      currentSources.length === pendingDraft.sources.length &&
-      currentSources.every((source, index) => source.id === pendingDraft.sources[index].id);
-    if (!sameSources || oldRaw !== pendingDraft.oldRaw || newRaw !== pendingDraft.newRaw) {
-      errorNode.textContent = "勾选或人群包输入变了，请重新点「检查清单」。";
-      return;
-    }
-    const created = core.createJob(pendingDraft);
+    const created = core.createDraft(sources);
     if (!created.ok) {
       errorNode.textContent = created.errors.join("\n");
       return;
     }
-    await setJob(created.job);
-    setToken(created.job.id);
-    pendingDraft = null;
-    syncPanel(created.job);
+    openingTemplate = true;
+    try {
+      await setJob(created.job);
+      setToken(created.job.id);
+      syncPanel(created.job);
+      const first = created.job.sources[0];
+      await reopenSourceCreate(first.id, created.job.id);
+    } finally {
+      openingTemplate = false;
+    }
+  }
+
+  async function onConfigStart() {
+    const box = panel();
+    const errorNode = box.querySelector(".qc-yuntu-config-error");
+    errorNode.textContent = "";
+    if (!isCreatePage()) {
+      errorNode.textContent = "请打开模板人群的复制页。";
+      return;
+    }
+    const job = await getJob();
+    if (!job || job.status !== "configuring") {
+      errorNode.textContent = "没有待配置的模板，请从人群列表重新读取。";
+      return;
+    }
+    const poolItems = readPoolItems();
+    const sections = Array.from(box.querySelectorAll(".qc-yuntu-pool-config"));
+    const rules = [];
+    sections.forEach((section) => {
+      const pool = Number(section.getAttribute("data-pool"));
+      const selected = section.querySelector('input[type="radio"]:checked');
+      if (!selected || !selected.value) return;
+      const oldId = selected.value.split("|")[1];
+      const oldItem = poolItems.find((item) => item.pool === pool && item.id === oldId);
+      const newInput = section.querySelector(".qc-yuntu-pool-new");
+      const newRaw = normalizeText(newInput && newInput.value);
+      if (!oldItem) {
+        errorNode.textContent = "运算池" + pool + "里找不到选中的旧人群包，请重新读取模板。";
+        return;
+      }
+      if (!newRaw) {
+        errorNode.textContent = "运算池" + pool + "选了旧人群包，请填写换进去的新人群包。";
+        return;
+      }
+      rules.push({ pool: pool, oldName: oldItem.name, oldId: oldItem.id, newRaw: newRaw });
+    });
+    if (errorNode.textContent) return;
+    if (!rules.length) {
+      errorNode.textContent = "请至少选择一个要删除的旧人群包，并填写换进去的新人群包。";
+      return;
+    }
+    const started = core.startJob(job, rules);
+    if (!started.ok) {
+      errorNode.textContent = started.errors.join("\n");
+      return;
+    }
+    await setJob(started.job);
+    setToken(started.job.id);
+    selectedSources.clear();
+    renderedConfigKey = "";
+    syncPanel(started.job);
     await tick();
+  }
+
+  async function onConfigCancel() {
+    await clearJob();
+    clearToken();
+    renderedConfigKey = "";
+    history.back();
+    await sleep(500);
+    if (isCreatePage()) location.href = listUrl();
   }
 
   async function onContinue() {
@@ -479,7 +587,6 @@
     const resumed = core.resumeJob(job);
     await setJob(resumed);
     setToken(resumed.id);
-    pendingDraft = null;
     if (isCreatePage()) {
       location.href = listUrl();
       return;
@@ -494,13 +601,9 @@
   async function onRestart() {
     await clearJob();
     clearToken();
-    pendingDraft = null;
+    renderedConfigKey = "";
     const box = panel();
-    if (box) {
-      box.querySelector(".qc-yuntu-error").textContent = "";
-      setHidden(box.querySelector(".qc-yuntu-summary"), true);
-      setHidden(box.querySelector(".qc-yuntu-confirm-row"), true);
-    }
+    if (box) clearPanelErrors();
     syncPanel(null);
     if (isCreatePage()) {
       location.href = listUrl();
@@ -671,41 +774,6 @@
     return false;
   }
 
-  function resolveOldPackage(job) {
-    const items = readPoolItems();
-    if (job.resolvedOld && job.resolvedOld.id) {
-      const found = items.find((item) => item.id === job.resolvedOld.id);
-      if (!found) {
-        return {
-          ok: false,
-          reason:
-            "运算池里找不到旧人群包「" + (job.resolvedOld.name || job.resolvedOld.id) +
-            "」（ID:" + job.resolvedOld.id + "）。这个源人群可能没有这个旧包。",
-        };
-      }
-      return { ok: true, name: found.name, id: found.id };
-    }
-    const raw = normalizeText(job.oldRaw);
-    const isId = /^\d+$/.test(raw);
-    const matches = items.filter((item) => (isId ? item.id === raw : item.name === raw));
-    if (!matches.length) {
-      return { ok: false, reason: "运算池里找不到旧人群包「" + raw + "」。这个源人群里没有这个包。" };
-    }
-    if (matches.length > 1) {
-      return { ok: false, reason: "运算池里有多个同名旧人群包「" + raw + "」，请改用人群ID。" };
-    }
-    return { ok: true, name: matches[0].name, id: matches[0].id };
-  }
-
-  async function resolveNewPackage(job) {
-    if (job.resolvedNew && job.resolvedNew.id) {
-      return { ok: true, name: job.resolvedNew.name, id: job.resolvedNew.id };
-    }
-    const found = await searchCreateAudience(job.newRaw);
-    if (!found.ok) return found;
-    return { ok: true, name: found.name, id: found.id };
-  }
-
   async function stopJobById(jobId, reason) {
     const job = await getJob();
     if (!job || job.id !== jobId) return;
@@ -727,45 +795,58 @@
       await stopJobById(jobId, "新建人群页还没有加载出运算池。");
       return;
     }
-    const oldResolved = resolveOldPackage(job);
-    if (!oldResolved.ok) {
-      await stopJobById(jobId, oldResolved.reason);
+    const rawRules = Array.isArray(job.rules) ? job.rules : [];
+    if (!rawRules.length) {
+      await stopJobById(jobId, "没有配置运算池规则。");
       return;
     }
-    const newResolved = await resolveNewPackage(job);
-    if (!newResolved.ok) {
-      await stopJobById(jobId, newResolved.reason);
-      return;
+    const resolvedRules = [];
+    for (const rule of rawRules) {
+      let resolvedNew = rule.resolvedNew;
+      if (!resolvedNew || !resolvedNew.id) {
+        const found = await searchCreateAudience(rule.newRaw);
+        if (!found.ok) {
+          await stopJobById(jobId, "运算池" + rule.pool + "的新人群包：" + found.reason);
+          return;
+        }
+        resolvedNew = { name: found.name, id: found.id };
+      }
+      resolvedRules.push(Object.assign({}, rule, { resolvedNew: resolvedNew }));
     }
-    const audienceName = core.uniqueAudienceName(newResolved.name, job.usedNames || [], MAX_NAME_LEN);
+    const audienceName = core.uniqueAudienceName(
+      resolvedRules[0].resolvedNew.name,
+      job.usedNames || [],
+      MAX_NAME_LEN
+    );
     const current = { sourceId: source.id, sourceName: source.name, audienceName: audienceName };
-    job = Object.assign({}, job, {
-      resolvedOld: { name: oldResolved.name, id: oldResolved.id },
-      resolvedNew: { name: newResolved.name, id: newResolved.id },
-      current: current,
-    });
+    job = Object.assign({}, job, { rules: resolvedRules, current: current });
     await setJob(job);
 
-    const oldItem = findPoolItem(oldResolved.id, oldResolved.name);
-    if (!oldItem) {
-      await stopJobById(jobId, "运算池里找不到旧人群包「" + oldResolved.name + "」。");
-      return;
-    }
-    const targetPool = oldItem.pool;
-    const removed = await removePoolItem(oldItem);
-    if (!removed.ok) {
-      await stopJobById(jobId, removed.reason);
-      return;
-    }
-    const found = await searchCreateAudience(newResolved.id);
-    if (!found.ok) {
-      await stopJobById(jobId, found.reason);
-      return;
-    }
-    const added = await openAddMenuAndChoosePool(found.row, targetPool, newResolved.id);
-    if (!added.ok) {
-      await stopJobById(jobId, added.reason);
-      return;
+    for (const rule of resolvedRules) {
+      const oldItem = readPoolItems().find((item) => item.pool === rule.pool && item.id === rule.oldId);
+      if (!oldItem) {
+        await stopJobById(
+          jobId,
+          "运算池" + rule.pool + "里找不到旧人群包「" + rule.oldName + "」。这个源人群的运算池和模板不一致。"
+        );
+        return;
+      }
+      const removed = await removePoolItem(oldItem);
+      if (!removed.ok) {
+        await stopJobById(jobId, removed.reason);
+        return;
+      }
+      const newId = rule.resolvedNew.id;
+      const found = await searchCreateAudience(newId);
+      if (!found.ok) {
+        await stopJobById(jobId, found.reason);
+        return;
+      }
+      const added = await openAddMenuAndChoosePool(found.row, rule.pool, newId);
+      if (!added.ok) {
+        await stopJobById(jobId, added.reason);
+        return;
+      }
     }
     const opened = await openCreateDialog(audienceName);
     if (!opened.ok) {
@@ -887,8 +968,15 @@
   }
 
   async function handleListRoute(job) {
-    if (!job || job.status !== "running") return;
+    if (!job) return;
     if (getToken() !== job.id) return;
+    if (job.status === "configuring") {
+      if (openingTemplate) return;
+      const first = job.sources[0];
+      if (first) await reopenSourceCreate(first.id, job.id);
+      return;
+    }
+    if (job.status !== "running") return;
     if (job.inFlight) {
       const next = core.advanceJob(job, job.current && job.current.audienceName);
       await setJob(next);
@@ -912,6 +1000,10 @@
       const route = location.pathname;
       if (route !== lastRoute) {
         lastRoute = route;
+        if (isListPage() && !job) {
+          captureCurrentPageSelection(false);
+          updateSelectedHint();
+        }
         if (job && isAudiencePage() && !panelVisible()) {
           await openPanel();
         }
@@ -933,6 +1025,27 @@
     if (area !== "local" || !changes[JOB_KEY]) return;
     syncPanel(changes[JOB_KEY].newValue || null);
   });
+
+  document.addEventListener(
+    "change",
+    (event) => {
+      if (!isListPage()) return;
+      const target = event.target;
+      if (!(target instanceof HTMLInputElement) || target.type !== "checkbox") return;
+      if (target.closest("#qc-yuntu-panel")) return;
+      const row = target.closest("tbody tr.yuntu_analysis-Table-Row");
+      const table = target.closest("table");
+      if (!row && !(table && table.querySelector("tbody tr.yuntu_analysis-Table-Row"))) return;
+      const run = () => {
+        captureCurrentPageSelection(true);
+        updateSelectedHint();
+      };
+      setTimeout(run, 120);
+      setTimeout(run, 400);
+      clearPanelErrors();
+    },
+    true
+  );
 
   window.addEventListener("popstate", () => {
     tick().catch(() => {});
