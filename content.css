@@ -48,36 +48,29 @@
   margin: 8px 0 4px;
 }
 
+#qc-yuntu-panel input[type="text"],
 #qc-yuntu-panel textarea {
   width: 100%;
-  min-height: 90px;
   box-sizing: border-box;
   border: 1px solid #c9d4d6;
   border-radius: 6px;
   padding: 6px 8px;
-  resize: vertical;
   font: inherit;
 }
 
-#qc-yuntu-panel .qc-yuntu-pool-items {
-  max-height: 180px;
-  overflow: auto;
-  border: 1px solid #e5e7eb;
+#qc-yuntu-panel textarea {
+  min-height: 90px;
+  resize: vertical;
+}
+
+#qc-yuntu-panel .qc-yuntu-selected-hint {
+  background: #eef4ff;
+  color: #1f4bd9;
   border-radius: 6px;
   padding: 6px 8px;
-  background: #f9fafb;
-}
-
-#qc-yuntu-panel .qc-yuntu-pool-item {
-  display: flex;
-  align-items: flex-start;
-  gap: 6px;
-  margin: 4px 0;
-  cursor: pointer;
-}
-
-#qc-yuntu-panel .qc-yuntu-pool-item input {
-  margin-top: 3px;
+  margin-bottom: 8px;
+  font-size: 12px;
+  line-height: 1.5;
 }
 
 #qc-yuntu-panel .qc-yuntu-note {
