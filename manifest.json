@@ -1,0 +1,25 @@
+{
+  "manifest_version": 3,
+  "name": "巨量云图人群包批量换包",
+  "version": "0.1.0",
+  "description": "在巨量云图新建人群页，按模板批量复制：删除运算池里的一个已有人群，换成另一个人群包，并逐个创建新人群。",
+  "permissions": [
+    "storage"
+  ],
+  "content_scripts": [
+    {
+      "matches": [
+        "https://yuntu.oceanengine.com/*"
+      ],
+      "js": [
+        "lib/core.js",
+        "content.js"
+      ],
+      "css": [
+        "content.css"
+      ],
+      "run_at": "document_idle",
+      "all_frames": false
+    }
+  ]
+}
