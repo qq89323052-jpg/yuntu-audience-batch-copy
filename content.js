@@ -651,7 +651,7 @@
       (searchWrap && Array.from(searchWrap.querySelectorAll('[class*="searchBtn"]')).find(visible)) ||
       Array.from(document.querySelectorAll('[class*="searchBtn"]')).find(visible);
     if (searchButton) clickElement(searchButton);
-    for (let i = 0; i < 30; i += 1) {
+    for (let i = 0; i < 80; i += 1) {
       await sleep(100);
       const rows = Array.from(document.querySelectorAll("tbody tr.yuntu_analysis-Table-Row")).filter(visible);
       const exact = [];
@@ -845,6 +845,24 @@
       const added = await openAddMenuAndChoosePool(found.row, rule.pool, newId);
       if (!added.ok) {
         await stopJobById(jobId, added.reason);
+        return;
+      }
+    }
+    await sleep(300);
+    const finalItems = readPoolItems();
+    for (const rule of resolvedRules) {
+      if (finalItems.some((item) => item.pool === rule.pool && item.id === rule.oldId)) {
+        await stopJobById(
+          jobId,
+          "运算池" + rule.pool + "里的旧人群包「" + rule.oldName + "」还在，已停止，未创建新人群。"
+        );
+        return;
+      }
+      if (!finalItems.some((item) => item.pool === rule.pool && item.id === rule.resolvedNew.id)) {
+        await stopJobById(
+          jobId,
+          "运算池" + rule.pool + "里没有看到新人群包「" + rule.resolvedNew.name + "」，已停止，未创建新人群。"
+        );
         return;
       }
     }

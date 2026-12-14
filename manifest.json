@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "巨量云图人群包批量换包",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "description": "在巨量云图人群列表跨页勾选多条源人群，读取一个模板的运算池，按运算池分别删除旧人群包、换进新人群包并批量创建新人群。",
   "permissions": [
     "storage"
