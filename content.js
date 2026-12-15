@@ -8,6 +8,7 @@
 
   const JOB_KEY = "yuntuAudienceBatchJob";
   const TOKEN_KEY = "yuntuAudienceBatchToken";
+  const HIDDEN_KEY = "yuntuAudienceBatchHidden";
   const MAX_NAME_LEN = 30;
 
   let working = false;
@@ -15,6 +16,7 @@
   let selectedSources = new Map();
   let renderedConfigKey = "";
   let openingTemplate = false;
+  let batchHidden = false;
 
   function sleep(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
@@ -99,6 +101,18 @@
     });
   }
 
+  function getHiddenFlag() {
+    return new Promise((resolve) => {
+      chrome.storage.local.get([HIDDEN_KEY], (result) => resolve(Boolean(result && result[HIDDEN_KEY])));
+    });
+  }
+
+  function setHiddenFlag(value) {
+    return new Promise((resolve) => {
+      chrome.storage.local.set({ [HIDDEN_KEY]: Boolean(value) }, () => resolve());
+    });
+  }
+
   function getToken() {
     try {
       return sessionStorage.getItem(TOKEN_KEY) || "";
@@ -162,7 +176,10 @@
     box.id = "qc-yuntu-panel";
     box.style.display = "none";
     box.innerHTML =
+      "<div class='qc-yuntu-head'>" +
       "<h2>巨量云图人群包批量换包</h2>" +
+      "<button type='button' class='qc-yuntu-secondary qc-yuntu-hide'>隐藏</button>" +
+      "</div>" +
       "<div class='qc-yuntu-desc'>先在人群列表勾选要复制的源人群（可跨页累计），再读取一个模板的运算池，按每个运算池选择要删掉的旧人群包并填换进去的新人群包。</div>" +
       "<div class='qc-yuntu-list-form'>" +
       "<div class='qc-yuntu-selected-hint'>当前已勾选 0 条源人群。</div>" +
@@ -190,6 +207,9 @@
       "<button type='button' class='qc-yuntu-secondary qc-yuntu-close-status'>关闭</button>" +
       "</div>";
     document.documentElement.appendChild(box);
+    box.querySelector(".qc-yuntu-hide").addEventListener("click", () => {
+      onHide().catch(reportUiError);
+    });
     box.querySelector(".qc-yuntu-read-template").addEventListener("click", () => {
       onReadTemplate().catch(reportUiError);
     });
@@ -351,6 +371,10 @@
 
   function updateLaunch(job) {
     const button = ensureLaunch();
+    if (batchHidden) {
+      button.style.display = "none";
+      return;
+    }
     if (!isAudiencePage()) {
       button.style.display = "none";
       return;
@@ -367,6 +391,10 @@
   function syncPanel(job) {
     const box = panel();
     updateLaunch(job);
+    if (batchHidden) {
+      if (box) box.style.display = "none";
+      return;
+    }
     if (!box) return;
     if (!isAudiencePage()) {
       box.style.display = "none";
@@ -386,6 +414,7 @@
   }
 
   async function openPanel() {
+    if (batchHidden) return;
     ensureLaunch();
     const box = ensurePanel();
     box.style.display = "";
@@ -608,6 +637,15 @@
     if (isCreatePage()) {
       location.href = listUrl();
     }
+  }
+
+  async function onHide() {
+    batchHidden = true;
+    const box = panel();
+    if (box) box.style.display = "none";
+    const button = launchButton();
+    if (button) button.style.display = "none";
+    await setHiddenFlag(true);
   }
 
   function createSearchInput() {
@@ -1022,7 +1060,7 @@
           captureCurrentPageSelection(false);
           updateSelectedHint();
         }
-        if (job && isAudiencePage() && !panelVisible()) {
+        if (job && isAudiencePage() && !panelVisible() && !batchHidden) {
           await openPanel();
         }
       }
@@ -1040,8 +1078,27 @@
   }
 
   chrome.storage.onChanged.addListener((changes, area) => {
-    if (area !== "local" || !changes[JOB_KEY]) return;
-    syncPanel(changes[JOB_KEY].newValue || null);
+    if (area !== "local") return;
+    if (changes[HIDDEN_KEY]) {
+      batchHidden = Boolean(changes[HIDDEN_KEY].newValue);
+      if (batchHidden) {
+        const box = panel();
+        if (box) box.style.display = "none";
+        const button = launchButton();
+        if (button) button.style.display = "none";
+      } else {
+        getJob()
+          .then((job) => {
+            if (job && isAudiencePage()) return openPanel();
+            syncPanel(job);
+            return null;
+          })
+          .catch(reportUiError);
+      }
+    }
+    if (changes[JOB_KEY]) {
+      syncPanel(changes[JOB_KEY].newValue || null);
+    }
   });
 
   document.addEventListener(
@@ -1069,8 +1126,11 @@
     tick().catch(() => {});
   });
 
-  tick().catch(() => {});
-  setInterval(() => {
+  getHiddenFlag().then((value) => {
+    batchHidden = value;
     tick().catch(() => {});
-  }, 700);
+    setInterval(() => {
+      tick().catch(() => {});
+    }, 700);
+  });
 })();

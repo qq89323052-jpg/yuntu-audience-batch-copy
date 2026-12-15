@@ -38,6 +38,23 @@
   font-size: 15px;
 }
 
+#qc-yuntu-panel .qc-yuntu-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+#qc-yuntu-panel .qc-yuntu-head h2 {
+  margin: 0;
+}
+
+#qc-yuntu-panel .qc-yuntu-head button {
+  padding: 3px 8px;
+  font-size: 12px;
+}
+
 #qc-yuntu-panel .qc-yuntu-desc {
   color: #4b5563;
   margin-bottom: 10px;
