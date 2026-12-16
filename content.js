@@ -284,9 +284,16 @@
     if (hint) {
       const sources = job.sources || [];
       const first = sources[0];
+      const poolCount = readPoolContainers().length;
+      const itemCount = readPoolItems().length;
       hint.textContent =
         "将处理 " + sources.length + " 条源人群；模板运算池来自第一个勾选的源人群（" +
-        (first ? first.name || first.id : "") + "）。";
+        (first ? first.name || first.id : "") +
+        "）；已读取 " +
+        poolCount +
+        " 个运算池、" +
+        itemCount +
+        " 个已有人群。";
     }
     renderPoolConfigs(job);
   }
@@ -296,17 +303,24 @@
     if (!box) return;
     const container = box.querySelector(".qc-yuntu-pool-configs");
     if (!container) return;
+    const poolEntries = readPoolContainers();
     const items = readPoolItems();
     const signature =
-      job.id + "|" + items.map((item) => item.pool + ":" + item.id + ":" + item.name).join("|");
+      job.id +
+      "|" +
+      poolEntries.map((entry) => entry.pool).join(",") +
+      "|" +
+      items.map((item) => item.pool + ":" + item.id + ":" + item.name).join("|");
     if (signature === renderedConfigKey) return;
     renderedConfigKey = signature;
     container.innerHTML = "";
-    if (!items.length) {
-      container.textContent = "没有读到运算池里的已有人群。请确认当前是「复制」打开的「新建人群」页。";
+    if (!poolEntries.length && !items.length) {
+      container.textContent = "没有读到运算池。请确认当前是「复制」打开的「新建人群」页。";
       return;
     }
-    const pools = Array.from(new Set(items.map((item) => item.pool))).sort((a, b) => a - b);
+    const pools = Array.from(
+      new Set(poolEntries.map((entry) => entry.pool).concat(items.map((item) => item.pool)))
+    ).sort((a, b) => a - b);
     pools.forEach((pool) => {
       const section = document.createElement("div");
       section.className = "qc-yuntu-pool-config";
@@ -315,13 +329,20 @@
       title.className = "qc-yuntu-pool-title";
       title.textContent = "运算池" + pool;
       section.appendChild(title);
+      const poolItems = items.filter((item) => item.pool === pool);
+      if (!poolItems.length) {
+        const empty = document.createElement("div");
+        empty.className = "qc-yuntu-note";
+        empty.textContent = "这个运算池没有已有人群，无法替换。";
+        section.appendChild(empty);
+        container.appendChild(section);
+        return;
+      }
       const options = [{ value: "", label: "不修改此运算池" }].concat(
-        items
-          .filter((item) => item.pool === pool)
-          .map((item) => ({
-            value: pool + "|" + item.id,
-            label: (item.name || "未命名") + "（ID:" + item.id + "）",
-          }))
+        poolItems.map((item) => ({
+          value: pool + "|" + item.id,
+          label: (item.name || "未命名") + "（ID:" + item.id + "）",
+        }))
       );
       options.forEach((option, index) => {
         const label = document.createElement("label");
@@ -444,15 +465,26 @@
     return { name: "", id: "" };
   }
 
-  function readPoolItems() {
-    const containers = Array.from(document.querySelectorAll(".poolContainer-NceGa9")).filter(visible);
-    const out = [];
-    containers.forEach((container, index) => {
+  function readPoolContainers() {
+    const byPool = new Map();
+    Array.from(document.querySelectorAll(".poolContainer-NceGa9")).forEach((container, index) => {
       const head = container.querySelector(".poolHead-UlxKvi");
       const match = textOf(head).match(/运算池\s*(\d+)/);
       const pool = match ? Number(match[1]) : index + 1;
+      if (!byPool.has(pool)) byPool.set(pool, container);
+    });
+    return Array.from(byPool.entries())
+      .map(([pool, container]) => ({ pool: pool, container: container }))
+      .sort((a, b) => a.pool - b.pool);
+  }
+
+  function readPoolItems() {
+    const containers = readPoolContainers();
+    const out = [];
+    containers.forEach((entry) => {
+      const pool = entry.pool;
+      const container = entry.container;
       Array.from(container.querySelectorAll(".tagItem-Rx4b9b")).forEach((node) => {
-        if (!visible(node)) return;
         const parsed = parsePoolItemText(textOf(node));
         if (!parsed.id) return;
         out.push({ pool: pool, name: parsed.name, id: parsed.id, node: node, container: container });
